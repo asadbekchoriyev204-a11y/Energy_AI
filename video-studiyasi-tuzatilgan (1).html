@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bepul 2D video studiyasi</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#090d16;color:#f1f5f9;font-family:system-ui,Arial;display:flex;align-items:center;justify-content:center;padding:18px}
+.app{width:min(100%,1000px);display:flex;gap:22px;align-items:flex-start;justify-content:center;flex-wrap:wrap}
+.stage{width:min(360px,92vw);aspect-ratio:9/16;border-radius:18px;overflow:hidden;background:#111827;box-shadow:0 18px 55px #0009;border:1px solid #ffffff25}
+canvas{width:100%;height:100%;display:block}.panel{flex:1 1 350px;max-width:560px;background:#121929;border:1px solid #ffffff18;border-radius:18px;padding:18px;display:flex;flex-direction:column;gap:12px}
+h2{font-size:18px;margin:0}.hint{font-size:13px;color:#a8b5c9;line-height:1.5}.presets{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.preset{background:#1a243b;color:#e2e8f0;border:1px solid #344563;border-radius:10px;padding:10px;text-align:left;cursor:pointer}.preset.active{background:#1e3a8a;border-color:#60a5fa}.preset b{display:block;font-size:13px}.preset small{font-size:11px;color:#cbd5e1}
+textarea{width:100%;min-height:120px;resize:vertical;background:#0a0f1c;color:white;border:1px solid #344563;border-radius:10px;padding:12px;font:13px/1.5 system-ui}
+.controls{display:flex;gap:8px;flex-wrap:wrap}button{border:0;border-radius:9px;padding:10px 13px;color:white;background:#2563eb;font-weight:650;cursor:pointer}button.secondary{background:#475569}button.green{background:#0d9488}button:disabled{opacity:.55;cursor:not-allowed}
+.status{font-size:13px;color:#93c5fd;min-height:20px}.info{font-size:12px;color:#9caec5;background:#0d1322;padding:10px;border-radius:9px;line-height:1.5}
+a{color:#67e8f9;word-break:break-all}
+@media(max-width:600px){body{padding:10px}.stage{width:min(320px,88vw)}.panel{padding:14px}}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="stage"><canvas id="canvas" width="540" height="960"></canvas></div>
+  <section class="panel">
+    <h2>Prompt va ovozli 2D video studiyasi</h2>
+    <p class="hint">G‘oyangizni yozing. Dastur uni animatsion sahnaga aylantiradi. Video brauzerning o‘zida tayyorlanadi va WebM formatida yuklab olinadi.</p>
+    <div class="presets">
+      <button class="preset active" data-preset="winter"><b>❄️ Qish kechasi</b><small>Qor, qahramon, gulxan</small></button>
+      <button class="preset" data-preset="temur"><b>👑 Amir Temur</b><small>Quyosh botishi, Samarqand</small></button>
+      <button class="preset" data-preset="forest"><b>🌲 Sehrli o‘rmon</b><small>Chiroq va nur zarralari</small></button>
+      <button class="preset" data-preset="fire"><b>🔥 Gulxan</b><small>Alanga, uchqun, tun</small></button>
+    </div>
+    <textarea id="prompt" placeholder="Masalan: Qorong‘i qish kechasida qizil sharfli yigit gulxan yonida turibdi. Qor yog‘moqda. Matn: Men yangi hayot boshlayman | Orzularim sari yuraman"></textarea>
+    <div class="controls">
+      <button id="generate">Video yaratish</button>
+      <button id="audio" class="secondary">Ovoz: yoqish</button>
+      <button id="restart" class="secondary">Qayta boshlash</button>
+      <button id="record" class="green">MP4 o‘rniga WebM yozib olish</button>
+    </div>
+    <div class="status" id="status">G‘oyangizni yozing va “Video yaratish” tugmasini bosing.</div>
+    <div class="info" id="info">Davomiyligi: 25 soniya · O‘lchami: 540 × 960 · Format: 9:16. Bu versiya AI orqali fotorealistik video yaratmaydi; promptdan 2D canvas animatsiya tuzadi.</div>
+    <div id="download"></div>
+  </section>
+</div>
+<script>
+(() => {
+"use strict";
+const canvas=document.getElementById("canvas"),ctx=canvas.getContext("2d");
+const W=canvas.width,H=canvas.height,DURATION=25;
+const $=id=>document.getElementById(id);
+let scene="winter",promptText="",subtitles=["Ko‘z yoshlarim","Qanotlarim qayrildi","Yangi kun boshlanadi"];
+let startedAt=performance.now(),paused=false,audioOn=false,audioCtx=null,master=null,recorder=null,recordChunks=[];
+const snow=Array.from({length:100},(_,i)=>({x:(i*97)%W,y:(i*151)%H,r:1+(i%4),speed:25+(i%7)*9,drift:12+(i%5)*5}));
+const sparks=Array.from({length:38},(_,i)=>({x:(i*67)%W,y:(i*113)%H,phase:i*.71,speed:30+(i%6)*15}));
+const presets={
+ winter:"2D multfilm uslubida qorong‘i qish kechasi, qor yog‘moqda, qizil sharfli qahramon gulxan yonida. Matn: Ko‘z yoshlarim | Qanotlarim qayrildi | Yangi kun boshlanadi",
+ temur:"Amir Temur, Samarqand gumbazlari, oltin quyosh botishi, shamolda hilpiragan yopinchiq. Matn: Kuch — adolatda | Samarqand osmoni ostida",
+ forest:"Sehrli tungi o‘rmon, chiroq ko‘targan sayohatchi, porlayotgan o‘simliklar va nur zarralari. Matn: Yorug‘lik izlab | Umid chirog‘i so‘nmaydi",
+ fire:"Tungi osmon ostida gulxan, uchqunlar va shamol. Matn: Alanga ichida | Umid bor | Men davom etaman"
+};
+function setPrompt(p){$("prompt").value=p;document.querySelectorAll(".preset").forEach(b=>b.classList.toggle("active",b.dataset.preset===scene));}
+document.querySelectorAll(".preset").forEach(b=>b.addEventListener("click",()=>{scene=b.dataset.preset;setPrompt(presets[scene]);}));
+function parsePrompt(){
+ promptText=$("prompt").value.trim()||presets[scene];
+ const p=promptText.toLowerCase();
+ if(/amir temur|samarqand|sarkarda/.test(p))scene="temur";
+ else if(/o‘rmon|o'rmon|ormon|sehrli o‘rmon|sayohatchi/.test(p))scene="forest";
+ else if(/gulxan|olov|alanga|olov/.test(p))scene="fire";
+ else if(/qor|qish|sharf|yig‘|yig'/.test(p))scene="winter";
+ const m=promptText.match(/matn\s*:\s*([\s\S]*)/i);
+ if(m&&m[1].trim())subtitles=m[1].split(/[|\n]/).map(x=>x.trim()).filter(Boolean);
+ else subtitles=[promptText.replace(/matn\s*:.*/is,"").trim().slice(0,90)||"Yangi hikoya", "Orzular sari", "Davom etamiz"];
+ $("info").textContent=`Sahna: ${({winter:"Qish kechasi",temur:"Amir Temur",forest:"Sehrli o‘rmon",fire:"Gulxan"})[scene]} · ${subtitles.length} ta matn bo‘lagi · 25 soniya · 9:16`;
+ document.querySelectorAll(".preset").forEach(b=>b.classList.toggle("active",b.dataset.preset===scene));
+ startedAt=performance.now();
+}
+function gradient(top,mid,bottom){const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,top);g.addColorStop(.65,mid);g.addColorStop(1,bottom);return g;}
+function glow(x,y,r,color){const g=ctx.createRadialGradient(x,y,2,x,y,r);g.addColorStop(0,color);g.addColorStop(1,"transparent");ctx.fillStyle=g;ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();}
+function textCenter(text,y,size=34){ctx.save();ctx.textAlign="center";ctx.font=`700 ${size}px system-ui`;ctx.lineWidth=5;ctx.strokeStyle="#07101dcc";ctx.strokeText(text,W/2,y);ctx.fillStyle="#fff";ctx.fillText(text,W/2,y);ctx.restore();}
+function drawPerson(t){
+ const x=270+Math.sin(t*1.2)*12,y=660+Math.sin(t*2)*5;
+ ctx.save();ctx.translate(x,y);
+ // cloak/body
+ ctx.fillStyle=scene==="temur"?"#167d83":"#17243d";
+ ctx.beginPath();ctx.moveTo(-72,-35);ctx.quadraticCurveTo(-105,65,-85,180);ctx.lineTo(85,180);ctx.quadraticCurveTo(105,65,72,-35);ctx.closePath();ctx.fill();
+ ctx.fillStyle="#d7a47c";ctx.beginPath();ctx.arc(0,-78,53,0,Math.PI*2);ctx.fill();
+ // hair / hat
+ ctx.fillStyle=scene==="temur"?"#d5a43a":"#111827";ctx.beginPath();ctx.arc(0,-99,54,Math.PI,Math.PI*2);ctx.lineTo(53,-79);ctx.quadraticCurveTo(0,-40,-53,-79);ctx.fill();
+ if(scene!=="temur"){ctx.fillStyle="#c62828";ctx.fillRect(-45,-30,90,23);ctx.fillRect(20,-20,22,95);}
+ else{ctx.fillStyle="#e8bf55";ctx.fillRect(-52,-18,104,12);}
+ ctx.restore();
+}
+function draw(t){
+ const temur=scene==="temur",forest=scene==="forest",fire=scene==="fire";
+ ctx.fillStyle=gradient(temur?"#171b3c":forest?"#061d24":"#080f20",temur?"#9a5838":forest?"#12483b":"#273653",temur?"#d18b42":"#66708a");ctx.fillRect(0,0,W,H);
+ // distant scenery
+ if(temur){
+   for(let i=0;i<5;i++){let x=35+i*112;ctx.fillStyle="#25345c";ctx.fillRect(x,500,75,180);ctx.fillStyle="#d4a34e";ctx.beginPath();ctx.arc(x+37,500,38,Math.PI,0);ctx.fill();ctx.fillRect(x+32,420,10,80);}
+   glow(400,250,190,"rgba(255,194,90,.55)");ctx.fillStyle="#ffd36c";ctx.beginPath();ctx.arc(400,250,62,0,Math.PI*2);ctx.fill();
+ }else if(forest){
+   for(let i=0;i<9;i++){let x=i*75-10;ctx.fillStyle="#061b20";ctx.fillRect(x,300,28,520);ctx.beginPath();ctx.moveTo(x-85,480);ctx.lineTo(x+14,180+(i%3)*35);ctx.lineTo(x+115,480);ctx.fill();}
+   for(let i=0;i<12;i++)glow((i*83)%W,450+(i%4)*90,55,"rgba(55,255,174,.25)");
+ }else{
+   ctx.fillStyle="#18233a";ctx.beginPath();ctx.moveTo(0,650);ctx.lineTo(120,490);ctx.lineTo(240,650);ctx.lineTo(390,470);ctx.lineTo(540,650);ctx.fill();
+   glow(110,330,200,"rgba(255,226,170,.22)");ctx.fillStyle="#f8e6ad";ctx.beginPath();ctx.arc(110,330,28,0,Math.PI*2);ctx.fill();
+ }
+ // ground
+ ctx.fillStyle=temur?"#5d493c":forest?"#071d1c":"#b9c8df";ctx.fillRect(0,790,W,170);
+ if(!temur&&!forest){for(const s of snow){s.y+=s.speed/60;s.x+=Math.sin(t+s.y*.01)*s.drift/60;if(s.y>H){s.y=-5;s.x=Math.random()*W;}ctx.fillStyle="rgba(255,255,255,.8)";ctx.beginPath();ctx.arc(s.x,s.y,s.r,0,Math.PI*2);ctx.fill();}}
+ if(!temur&&!forest||fire){
+   glow(270,735,180,"rgba(255,105,25,.35)");
+   for(const s of sparks){let yy=760-((t*s.speed*2+s.phase*100)%260),xx=270+Math.sin(t*2+s.phase)*55+s.x*.12;ctx.fillStyle=`rgba(255,${120+Math.floor((Math.sin(t+s.phase)+1)*55)},35,.85)`;ctx.beginPath();ctx.arc(xx,yy,2+(s.phase%3),0,Math.PI*2);ctx.fill();}
+   ctx.fillStyle="#542b1b";ctx.beginPath();ctx.ellipse(270,790,90,20,0,0,Math.PI*2);ctx.fill();
+   for(let i=0;i<4;i++){ctx.fillStyle=i%2?"#ff8b22":"#ffd45a";ctx.beginPath();ctx.moveTo(270+(i-2)*24,785);ctx.quadraticCurveTo(235+(i*17),720-Math.sin(t*4+i)*22,270+(i-2)*18,675-Math.sin(t*3+i)*15);ctx.quadraticCurveTo(300+(i*5),735,270+(i-2)*24,785);ctx.fill();}
+ }
+ if(forest){glow(360,540,130,"rgba(91,255,190,.35)");}
+ drawPerson(t);
+ if(scene==="temur"){ctx.fillStyle="#b12d36";ctx.beginPath();ctx.moveTo(310,620);ctx.quadraticCurveTo(500,650,470+Math.sin(t*2)*25,830);ctx.lineTo(310,760);ctx.fill();}
+ // subtle particles for all
+ for(let i=0;i<18;i++){let x=(i*97+t*13)%W,y=(i*139+t*25)%H;glow(x,y,12,forest?"rgba(115,255,197,.22)":"rgba(255,255,255,.15)");}
+ const idx=Math.min(subtitles.length-1,Math.floor((t/DURATION)*subtitles.length));
+ const current=subtitles[Math.max(0,idx)]||"";
+ const wrapped=current.length>35?[current.slice(0,35),current.slice(35,70)]:[current];
+ wrapped.forEach((line,i)=>textCenter(line,865+i*42,30));
+ // progress line
+ ctx.fillStyle="#ffffff40";ctx.fillRect(25,35,W-50,5);ctx.fillStyle="#fff";ctx.fillRect(25,35,(W-50)*Math.min(1,t/DURATION),5);
+}
+function loop(now){if(!paused){const t=((now-startedAt)/1000)%DURATION;draw(t);}requestAnimationFrame(loop);}
+requestAnimationFrame(loop);
+function startAudio(){
+ const AC=window.AudioContext||window.webkitAudioContext;if(!AC){$("status").textContent="Brauzeringiz audio yaratishni qo‘llamaydi.";return;}
+ if(!audioCtx){audioCtx=new AC();master=audioCtx.createGain();master.gain.value=.16;master.connect(audioCtx.destination);
+  const notes=[220,261.63,293.66,329.63,261.63,196];let n=0;
+  setInterval(()=>{if(!audioOn||!audioCtx||audioCtx.state!=="running")return;const o=audioCtx.createOscillator(),g=audioCtx.createGain();o.type="sine";o.frequency.value=notes[n++%notes.length];g.gain.setValueAtTime(.0001,audioCtx.currentTime);g.gain.exponentialRampToValueAtTime(.13,audioCtx.currentTime+.4);g.gain.exponentialRampToValueAtTime(.0001,audioCtx.currentTime+2);o.connect(g);g.connect(master);o.start();o.stop(audioCtx.currentTime+2.1);},1800);
+ }
+ audioCtx.resume();audioOn=true;$("audio").textContent="Ovoz: o‘chirish";
+}
+$("audio").addEventListener("click",()=>{if(audioOn){audioOn=false;if(audioCtx)audioCtx.suspend();$("audio").textContent="Ovoz: yoqish";}else startAudio();});
+$("generate").addEventListener("click",()=>{parsePrompt();$("status").textContent="Sahna tayyor. Yozib olish tugmasi bilan videoni faylga saqlang.";});
+$("restart").addEventListener("click",()=>{startedAt=performance.now();$("status").textContent="Animatsiya boshidan boshlandi.";});
+$("record").addEventListener("click",async()=>{
+ if(!("MediaRecorder" in window)||!canvas.captureStream){$("status").textContent="Bu brauzer video yozishni qo‘llamaydi. Chrome yoki Edge’dan foydalaning.";return;}
+ if(recorder&&recorder.state==="recording")return;
+ parsePrompt();const stream=canvas.captureStream(30);
+ if(audioOn&&audioCtx){try{const audioStream=audioCtx.createMediaStreamDestination();master.connect(audioStream);audioStream.stream.getAudioTracks().forEach(t=>stream.addTrack(t));}catch(e){}}
+ const mime=["video/webm;codecs=vp9,opus","video/webm;codecs=vp8,opus","video/webm"].find(x=>MediaRecorder.isTypeSupported(x));
+ if(!mime){$("status").textContent="WebM kodeki topilmadi. Chrome yoki Edge’ni yangilang.";return;}
+ recordChunks=[];recorder=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:5000000});
+ recorder.ondataavailable=e=>{if(e.data&&e.data.size)recordChunks.push(e.data);};
+ recorder.onstop=()=>{const blob=new Blob(recordChunks,{type:"video/webm"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="mening-videom.webm";a.textContent="Videoni yuklab olish (.webm)";a.style.display="inline-block";a.style.marginTop="10px";$("download").replaceChildren(a);$("status").textContent=`Tayyor! Fayl hajmi: ${(blob.size/1024/1024).toFixed(1)} MB`;stream.getTracks().forEach(t=>t.stop());};
+ startedAt=performance.now();recorder.start(250);$("record").disabled=true;$("status").textContent="Video yozilmoqda… 25 soniya kuting.";
+ setTimeout(()=>{if(recorder&&recorder.state==="recording"){recorder.stop();$("record").disabled=false;}},DURATION*1000);
+});
+setPrompt(presets.winter);parsePrompt();
+})();
+</script>
+</body>
+</html>
